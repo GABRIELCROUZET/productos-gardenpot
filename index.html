@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4d36">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icono-192.png">
+<title>Gardenpot · Productos</title>
+<style>
+:root{--vd:#1f4d36;--ver:#2f9a55;--tx:#1d2621;--gr:#7b8a81;--bor:#e3e8e5;--fon:#f4f6f5;--rojo:#d62f22}
+*{box-sizing:border-box}html,body{margin:0;background:var(--fon);color:var(--tx);font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:var(--vd);color:#fff;padding:14px 16px calc(14px);position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px}
+header b{font-size:19px;flex:1}header small{opacity:.8;font-size:12px}
+main{padding:14px;max-width:560px;margin:auto}
+.btn{display:block;width:100%;border:0;border-radius:12px;padding:15px;font-size:17px;font-weight:700;background:var(--vd);color:#fff}
+.btn.sec{background:#fff;color:var(--tx);border:1px solid var(--bor);font-weight:600}
+#cam{position:relative;background:#222;border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:none;margin-bottom:12px}
+#cam video{width:100%;height:100%;object-fit:cover}
+#cam .marco{position:absolute;left:10%;right:10%;top:35%;bottom:35%;border:3px solid #fff;border-radius:12px}
+#cam .marco:after{content:"";position:absolute;left:4%;right:4%;top:50%;border-top:3px solid var(--rojo)}
+.buscar{display:flex;gap:8px;margin:12px 0}
+.buscar input{flex:1;border:1px solid var(--bor);border-radius:12px;padding:13px;font-size:16px;background:#fff}
+.card{background:#fff;border:1px solid var(--bor);border-radius:14px;padding:14px;margin-bottom:12px}
+.prod{display:flex;gap:12px}.prod img,.prod .sinfoto{width:110px;height:110px;border-radius:10px;object-fit:cover;background:#dfe9e2;flex:none}
+.prod h2{font-size:19px;margin:0 0 4px}.chico{font-size:13px;color:var(--gr)}
+.lab{font-size:12px;font-weight:700;color:var(--gr);letter-spacing:.04em;margin-top:14px}
+.precio{font-size:38px;font-weight:800;color:var(--ver)}
+.stock{background:#e8f5ed;border-radius:12px;padding:10px 14px;margin-top:6px;display:flex;justify-content:space-between;align-items:center}
+.stock b{font-size:26px}.stock.cero{background:#fdecea}.stock.cero b{color:var(--rojo)}
+.fila{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--bor);align-items:center}
+.fila img,.fila .sinfoto{width:46px;height:46px;border-radius:8px;object-fit:cover;background:#dfe9e2;flex:none}
+.fila .t{flex:1}.fila .p{font-weight:700}
+.aviso{background:#fff6d9;border-radius:12px;padding:12px;font-size:14px;margin-bottom:12px}
+#pin{display:none}#pin input{letter-spacing:.4em;text-align:center;font-size:24px}
+.oculto{display:none}
+</style>
+</head>
+<body>
+<header><b>Productos Gardenpot</b><small id="fecha"></small></header>
+<main>
+  <div id="pin" class="card">
+    <div class="lab" style="margin-top:0">PIN DEL CATÁLOGO</div>
+    <p class="chico">Se pide una sola vez en este celular.</p>
+    <div class="buscar"><input id="pinIn" type="password" inputmode="numeric" autocomplete="off"></div>
+    <button class="btn" id="pinOk">Entrar</button>
+    <p class="chico" id="pinErr" style="color:var(--rojo)"></p>
+  </div>
+  <div id="app" class="oculto">
+    <div id="cam"><video id="video" playsinline muted></video><div class="marco"></div></div>
+    <button class="btn" id="escanear">Escanear código</button>
+    <div class="buscar"><input id="q" type="search" placeholder="o buscá por nombre o código" autocomplete="off"></div>
+    <div id="res"></div>
+  </div>
+</main>
+<script src="zxing.min.js"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const pesos = n => n == null ? "sin precio" : "$ " + Math.round(n).toLocaleString("es-UY");
+const norm = s => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+let CAT = null, IDX = new Map();
+
+// ---------- catálogo: catalogo.enc = {sal, iv, datos} (base64), AES-GCM con clave PBKDF2(PIN)
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function descifrar(enc, pin) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+  const clave = await crypto.subtle.deriveKey({name: "PBKDF2", salt: b64(enc.sal), iterations: 200000, hash: "SHA-256"},
+    base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+  const plano = await crypto.subtle.decrypt({name: "AES-GCM", iv: b64(enc.iv)}, clave, b64(enc.datos));
+  return JSON.parse(new TextDecoder().decode(plano));
+}
+async function cargar() {
+  let enc;
+  try {
+    const r = await fetch("catalogo.enc?t=" + Date.now(), {cache: "no-store"});
+    enc = await r.json();
+    localStorage.setItem("gp-cat-enc", JSON.stringify(enc));        // copia para usar sin señal
+  } catch (e) {
+    enc = JSON.parse(localStorage.getItem("gp-cat-enc") || "null");
+  }
+  if (!enc) { $("#res").innerHTML = '<div class="aviso">No pude bajar el catálogo. Probá con señal.</div>'; return; }
+  const pin = localStorage.getItem("gp-pin");
+  if (!pin) return pedirPin(enc);
+  try { usar(await descifrar(enc, pin)); } catch (e) { localStorage.removeItem("gp-pin"); pedirPin(enc); }
+}
+function pedirPin(enc) {
+  $("#pin").style.display = "block"; $("#app").classList.add("oculto");
+  $("#pinOk").onclick = async () => {
+    const pin = $("#pinIn").value.trim();
+    try { const d = await descifrar(enc, pin); localStorage.setItem("gp-pin", pin); $("#pin").style.display = "none"; usar(d); }
+    catch (e) { $("#pinErr").textContent = "PIN incorrecto"; }
+  };
+}
+function usar(d) {
+  CAT = d; IDX = new Map();
+  for (const it of d.items) {
+    it._b = norm([it.n, it.v, it.c, it.fam, ...(it.ean || [])].join(" "));
+    for (const k of [it.c, ...(it.ean || [])]) if (k) IDX.set(String(k).replace(/^0+/, ""), it);
+  }
+  $("#fecha").textContent = "Catálogo " + (d.fecha || "");
+  $("#app").classList.remove("oculto");
+}
+
+// ---------- mostrar
+const foto = it => it.f ? `<img src="${it.f}" loading="lazy" alt="">` : '<div class="sinfoto"></div>';
+function ficha(it) {
+  const sin = it.s != null && it.s <= 0;
+  $("#res").innerHTML = `<div class="card">
+    <div class="prod">${foto(it)}<div><h2>${esc(it.n)}</h2>${it.v ? `<div><b>${esc(it.v)}</b></div>` : ""}
+      <div class="chico">${it.ean && it.ean[0] ? "EAN " + esc(it.ean[0]) + " · " : ""}Cód. ${esc(it.c || "")}</div>
+      ${it.fam ? `<div class="chico">${esc(it.fam)}</div>` : ""}</div></div>
+    <div class="lab">PRECIO</div><div class="precio">${pesos(it.p)}</div>
+    <div class="lab">STOCK (ZUREO, ${esc(CAT.fecha || "")})</div>
+    <div class="stock ${sin ? "cero" : ""}"><b>${it.s == null ? "sin conteo" : it.s + " u."}</b><span class="chico">${it.s == null ? "trading" : ""}</span></div>
+  </div>`;
+}
+function lista(items, q) {
+  if (!items.length) { $("#res").innerHTML = `<div class="aviso">«${esc(q)}» no está en el catálogo: mirá el stock en Zureo.</div>`; return; }
+  $("#res").innerHTML = '<div class="card">' + items.slice(0, 40).map((it, i) =>
+    `<div class="fila" onclick="abrir(${CAT.items.indexOf(it)})">${foto(it)}<div class="t">${esc(it.n)}${it.v ? " · " + esc(it.v) : ""}<div class="chico">${it.s == null ? "" : it.s + " u. · "}${esc(it.c || "")}</div></div><div class="p">${pesos(it.p)}</div></div>`).join("") + "</div>";
+}
+window.abrir = i => ficha(CAT.items[i]);
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function buscar(q) {
+  q = q.trim(); if (!q || !CAT) { $("#res").innerHTML = ""; return; }
+  const exacto = IDX.get(q.replace(/^0+/, "")); if (exacto) return ficha(exacto);
+  const pal = norm(q).split(/\s+/);
+  lista(CAT.items.filter(it => pal.every(p => it._b.includes(p))), q);
+}
+$("#q").addEventListener("input", e => buscar(e.target.value));
+
+// ---------- cámara
+let lector = null, corriendo = false;
+$("#escanear").onclick = async () => {
+  if (corriendo) return parar();
+  $("#q").value = ""; $("#res").innerHTML = "";
+  const hints = new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8,
+    ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.UPC_E, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.QR_CODE]]]);
+  lector = new ZXing.BrowserMultiFormatReader(hints);
+  $("#cam").style.display = "block"; $("#escanear").textContent = "Cancelar"; corriendo = true;
+  try {
+    await lector.decodeFromConstraints({video: {facingMode: "environment"}}, "video", (r) => {
+      if (!r || !corriendo) return;
+      const cod = r.getText(); if (navigator.vibrate) navigator.vibrate(80);
+      parar(); $("#q").value = cod; buscar(cod);
+    });
+  } catch (e) { parar(); $("#res").innerHTML = '<div class="aviso">No pude abrir la cámara. Dale permiso a la cámara para esta página.</div>'; }
+};
+function parar() { corriendo = false; try { lector && lector.reset(); } catch (e) {} $("#cam").style.display = "none"; $("#escanear").textContent = "Escanear código"; }
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+cargar();
+</script>
+</body>
+</html>
