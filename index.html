@@ -131,23 +131,69 @@ function buscar(q) {
 $("#q").addEventListener("input", e => buscar(e.target.value));
 
 // ---------- cámara
-let lector = null, corriendo = false;
+// 18/12: con ZXing la cámara andaba una sola vez en algunos celulares (al cortar adentro de su propio aviso quedaba
+// trabada). Ahora: un solo flujo de cámara que se apaga del todo al terminar; si el celular trae lector de códigos
+// propio (BarcodeDetector, Chrome en Android) se usa ese, si no ZXing con un lector nuevo cada vez.
+let corriendo = false, flujo = null, lector = null, vuelta = 0;
+const FORMATOS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"];
 $("#escanear").onclick = async () => {
   if (corriendo) return parar();
   $("#q").value = ""; $("#res").innerHTML = "";
-  const hints = new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8,
-    ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.UPC_E, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.QR_CODE]]]);
-  lector = new ZXing.BrowserMultiFormatReader(hints);
-  $("#cam").style.display = "block"; $("#escanear").textContent = "Cancelar"; corriendo = true;
+  corriendo = true; const mia = ++vuelta;
+  $("#cam").style.display = "block"; $("#escanear").textContent = "Cancelar";
+  const listo = cod => {
+    if (!corriendo || mia !== vuelta) return;
+    if (navigator.vibrate) navigator.vibrate(80);
+    setTimeout(() => { parar(); $("#q").value = cod; buscar(cod); }, 0);
+  };
   try {
-    await lector.decodeFromConstraints({video: {facingMode: "environment"}}, "video", (r) => {
-      if (!r || !corriendo) return;
-      const cod = r.getText(); if (navigator.vibrate) navigator.vibrate(80);
-      parar(); $("#q").value = cod; buscar(cod);
-    });
-  } catch (e) { parar(); $("#res").innerHTML = '<div class="aviso">No pude abrir la cámara. Dale permiso a la cámara para esta página.</div>'; }
+    let nativo = null;
+    if ("BarcodeDetector" in window) {
+      try {
+        const sop = await BarcodeDetector.getSupportedFormats();
+        const f = FORMATOS.filter(x => sop.includes(x));
+        if (f.length) nativo = new BarcodeDetector({formats: f});
+      } catch (e) { nativo = null; }
+    }
+    if (nativo) {
+      flujo = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}, audio: false});
+      if (!corriendo || mia !== vuelta) { apagarFlujo(); return; }
+      const v = $("#video"); v.srcObject = flujo; await v.play();
+      const mirar = async () => {
+        if (!corriendo || mia !== vuelta) return;
+        try {
+          const r = await nativo.detect(v);
+          if (r && r.length && r[0].rawValue) return listo(r[0].rawValue);
+        } catch (e) {}
+        setTimeout(mirar, 120);
+      };
+      mirar();
+    } else {
+      const hints = new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8,
+        ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.UPC_E, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.QR_CODE]]]);
+      lector = new ZXing.BrowserMultiFormatReader(hints);
+      await lector.decodeFromConstraints({video: {facingMode: "environment"}}, "video", r => { if (r) listo(r.getText()); });
+    }
+  } catch (e) {
+    parar();
+    $("#res").innerHTML = '<div class="aviso">No pude abrir la cámara. Dale permiso a la cámara para esta página y probá de nuevo.</div>';
+  }
 };
-function parar() { corriendo = false; try { lector && lector.reset(); } catch (e) {} $("#cam").style.display = "none"; $("#escanear").textContent = "Escanear código"; }
+function apagarFlujo() {
+  const v = $("#video");
+  const s = flujo || v.srcObject;
+  if (s && s.getTracks) s.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+  try { v.pause(); } catch (e) {}
+  v.srcObject = null; flujo = null;
+}
+function parar() {
+  corriendo = false; vuelta++;
+  try { lector && lector.reset(); } catch (e) {}
+  lector = null;
+  apagarFlujo();
+  $("#cam").style.display = "none"; $("#escanear").textContent = "Escanear código";
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && corriendo) parar(); });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 cargar();
